@@ -84,12 +84,29 @@ fn waiting_for_a_write_that_waits_on_this_thread_panics() {
     drop(table.write());
     std::thread::scope(|s| {
         s.spawn(move || drop(writer.write()));
-        while !table.reader.readers.lock().writer_waiting {
+        while table.reader.readers.lock().waited_on.is_empty() {
             std::thread::yield_now();
         }
         assert_eq!(panic_message(|| drop(table.clone())), STALE_READ_GUARD);
         drop(rg);
     });
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn waiting_on_a_read_guard_on_the_active_table_panics() {
+    let table = AsLockHandle::<i32>::default();
+    let _rg = table.read();
+    // A read that overlaps a swap can take the new active table while the swap
+    // still sees its odd epoch, so the next write waits for it. A test can't
+    // make a swap land inside `read`, so record the wait directly.
+    let epoch = table.reader.sync_state.epoch.load(Ordering::Relaxed);
+    table
+        .writer
+        .lock()
+        .blocking_readers
+        .insert(table.reader.id, epoch);
+    assert_eq!(panic_message(|| drop(table.write())), STALE_READ_GUARD);
 }
 
 #[test]
